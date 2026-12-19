@@ -1,0 +1,80 @@
+// Copied from github.com/Vermont-Secure-Computing/glacial proto/compute.proto, which is the source of truth. Keep in sync.
+syntax = "proto3";
+
+package glacial.compute.v0;
+
+option go_package = "github.com/Vermont-Secure-Computing/glacial/proto/computev0";
+
+// Boundary between glaciald (Go: networking, routing of calls, receipts)
+// and the ggml worker (C++: all tensor math).
+service Compute {
+  // Expert node side: apply one routed expert to an activation.
+  rpc ExpertForward(ExpertReq) returns (ExpertResp);
+
+  // Core side: advance a session. The worker streams out the expert calls it
+  // needs; glaciald dispatches them to holders and feeds results back.
+  rpc CoreStep(stream CoreIn) returns (stream CoreOut);
+}
+
+// Activations (h, out) are rows of n_embd values, float32 little-endian for
+// now (the canonical dtype will come from the manifest). One call may carry
+// several rows: every token of the batch routed to this expert.
+message ExpertReq {
+  string manifest_root = 1;
+  uint32 layer = 2;
+  uint32 expert = 3;
+  bytes h = 4;          // rows of activations
+}
+
+message ExpertResp {
+  bytes out = 1;
+  bytes fingerprint = 2; // locality-sensitive hash for tolerant comparison
+}
+
+message CoreIn {
+  oneof msg {
+    StartSession start = 1;
+    ExpertResult expert_result = 2;
+    AppendTokens append = 3;  // decode more tokens in the same session (KV cache kept)
+  }
+}
+
+message StartSession {
+  string manifest_root = 1;
+  repeated uint32 tokens = 2;
+  repeated string memory_scopes = 3;
+  bool local_experts = 4;   // reference run: the core computes its own experts, emits no ExpertCalls
+}
+
+message AppendTokens {
+  repeated uint32 tokens = 1;
+}
+
+message ExpertResult {
+  uint64 call_id = 1;
+  bytes out = 2;        // same rows as the call's h, expert outputs (unweighted)
+}
+
+message CoreOut {
+  oneof msg {
+    ExpertCall expert_call = 1;
+    LayerDone layer_done = 2;
+    Logits logits = 3;
+  }
+}
+
+message ExpertCall {
+  uint64 call_id = 1;
+  uint32 layer = 2;
+  uint32 expert = 3;
+  bytes h = 4;
+}
+
+message LayerDone {
+  uint32 layer = 1;
+  bytes transcript_hash = 2;
+}
+
+message Logits {
+  bytes values = 1;     // float32 little-endian, logits of the last token of the decode
+}
