@@ -153,6 +153,7 @@ static bool experts_from_stream(int32_t il, int64_t n_embd, int64_t n_tokens, in
     struct pending {
         std::vector<int64_t> rows;  // token index of each row
         std::vector<float>   w;     // router weight of each row
+        std::string          out;   // the expert's result, once it arrives
     };
     std::map<int32_t, pending> by_expert;
     for (int64_t t = 0; t < n_tokens; ++t) {
@@ -163,8 +164,8 @@ static bool experts_from_stream(int32_t il, int64_t n_embd, int64_t n_tokens, in
         }
     }
 
-    std::map<uint64_t, const pending *> calls;
-    for (const auto & [e, p] : by_expert) {
+    std::map<uint64_t, pending *> calls;
+    for (auto & [e, p] : by_expert) {
         cv0::CoreOut msg;
         auto * call = msg.mutable_expert_call();
         const uint64_t id = s->next_call++;
@@ -199,19 +200,30 @@ static bool experts_from_stream(int32_t il, int64_t n_embd, int64_t n_tokens, in
             s->fail("result for an unknown call");
             return true;
         }
-        const pending & p = *it->second;
+        pending & p = *it->second;
         if (r.out().size() != p.rows.size()*n_embd*sizeof(float)) {
             s->fail("expert result has the wrong size");
             return true;
         }
-        const float * o = (const float *) r.out().data();
-        for (size_t row = 0; row < p.rows.size(); ++row) {
-            float * dst = out + p.rows[row]*n_embd;
+        p.out = r.out();
+        calls.erase(it);
+    }
+
+    // sum each token's experts in router order, as stock llama.cpp does, so that the result does not
+    // depend on the order the holders answer in (float addition is not associative, and with quantized
+    // weights the activations are rounded again at every layer, which amplifies the difference)
+    std::map<int32_t, size_t> next_row; // per expert, the next of its rows to use; rows are in token order
+    for (int64_t t = 0; t < n_tokens; ++t) {
+        float * dst = out + t*n_embd;
+        for (int32_t k = 0; k < n_expert_used; ++k) {
+            const int32_t e = ids[t*n_expert_used + k];
+            const pending & p = by_expert[e];
+            const size_t row = next_row[e]++;
+            const float * o = (const float *) p.out.data() + row*n_embd;
             for (int64_t i = 0; i < n_embd; ++i) {
-                dst[i] += p.w[row] * o[row*n_embd + i];
+                dst[i] += p.w[row] * o[i];
             }
         }
-        calls.erase(it);
     }
 
     cv0::CoreOut done;
