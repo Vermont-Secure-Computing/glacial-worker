@@ -18,6 +18,10 @@
 #include <map>
 #include <mutex>
 #include <string>
+#include <fcntl.h>
+#include <sys/mman.h>
+#include <sys/stat.h>
+#include <unistd.h>
 #include <vector>
 
 namespace cv0 = glacial::compute::v0;
@@ -29,10 +33,41 @@ struct expert_store {
     int64_t n_embd = 0;
     int n_threads  = 4;
 
+    void * map  = nullptr; // the model file, mapped read-only and shared with every process mapping it
+    size_t map_size = 0;
+
     bool load(const char * path) {
-        gguf_init_params gp = { /*no_alloc =*/ false, /*ctx =*/ &ctx };
+        gguf_init_params gp = { /*no_alloc =*/ true, /*ctx =*/ &ctx };
         gctx = gguf_init_from_file(path, gp);
-        return gctx != nullptr;
+        if (gctx == nullptr) {
+            return false;
+        }
+        const int fd = open(path, O_RDONLY);
+        if (fd < 0) {
+            return false;
+        }
+        struct stat st;
+        if (fstat(fd, &st) != 0) {
+            close(fd);
+            return false;
+        }
+        map_size = st.st_size;
+        map = mmap(nullptr, map_size, PROT_READ, MAP_SHARED, fd, 0);
+        close(fd);
+        if (map == MAP_FAILED) {
+            map = nullptr;
+            return false;
+        }
+        const size_t data_offset = gguf_get_data_offset(gctx);
+        for (int64_t i = 0; i < gguf_get_n_tensors(gctx); i++) {
+            ggml_tensor * t = ggml_get_tensor(ctx, gguf_get_tensor_name(gctx, i));
+            const size_t off = data_offset + gguf_get_tensor_offset(gctx, i);
+            if (t == nullptr || off + ggml_nbytes(t) > map_size) {
+                return false;
+            }
+            t->data = (char *) map + off;
+        }
+        return true;
     }
 
     ggml_tensor * get(uint32_t il, const char * kind) const {
@@ -337,6 +372,9 @@ int main(int argc, char ** argv) {
     fprintf(stderr, "glacial-worker: listening on %s\n", listen.c_str());
     server->Wait();
 
+    if (experts.map) {
+        munmap(experts.map, experts.map_size);
+    }
     gguf_free(experts.gctx);
     ggml_free(experts.ctx);
     llama_model_free(model);
