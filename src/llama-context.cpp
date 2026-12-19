@@ -1976,6 +1976,20 @@ void llama_context::set_causal_attn(bool value) {
     cparams.causal_attn = value;
 }
 
+void llama_context::set_moe_experts_callback(llama_moe_experts_callback cb, void * user_data) {
+    if (cb == nullptr) {
+        moe_experts_hook.reset();
+    } else {
+        moe_experts_hook = std::make_unique<llama_moe_experts_hook>();
+        moe_experts_hook->cb        = cb;
+        moe_experts_hook->user_data = user_data;
+        for (int32_t il = 0; il < LLAMA_MAX_LAYERS; ++il) {
+            moe_experts_hook->layers[il] = { moe_experts_hook.get(), il };
+        }
+    }
+    cparams.moe_experts_hook = moe_experts_hook.get();
+}
+
 bool llama_context::get_causal_attn() const {
     return cparams.causal_attn;
 }
@@ -5087,6 +5101,10 @@ void llama_set_embeddings(llama_context * ctx, bool embeddings) {
 
 void llama_set_causal_attn(llama_context * ctx, bool causal_attn) {
     ctx->set_causal_attn(causal_attn);
+}
+
+void llama_set_moe_experts_callback(llama_context * ctx, llama_moe_experts_callback cb, void * user_data) {
+    ctx->set_moe_experts_callback(cb, user_data);
 }
 
 bool llama_get_causal_attn(const llama_context * ctx) {

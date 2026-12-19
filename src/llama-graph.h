@@ -5,6 +5,7 @@
 #include "llama-hparams.h"
 #include "llama-adapter.h"
 
+#include <array>
 #include <cstdint>
 #include <cstdlib>
 #include <vector>
@@ -18,6 +19,18 @@ struct ggml_context;
 struct ggml_tensor;
 
 struct llama_cparams;
+
+// the MoE experts callback of a context, with one entry per layer as the user data of the graph ops
+struct llama_moe_experts_hook {
+    struct layer {
+        const llama_moe_experts_hook * hook;
+        int32_t il;
+    };
+
+    llama_moe_experts_callback cb = nullptr;
+    void * user_data = nullptr;
+    std::array<layer, LLAMA_MAX_LAYERS> layers;
+};
 struct llama_layer;
 struct llama_model;
 struct llama_prec_policy;
@@ -974,6 +987,10 @@ struct llm_graph_params {
             return false;
         }
 
+        if (cparams.moe_experts_hook != other.cparams.moe_experts_hook) {
+            return false;
+        }
+
         if (!samplers_equal(samplers, other.samplers)) {
             return false;
         }
@@ -1298,6 +1315,15 @@ struct llm_graph_context {
                      int   il) const;
 
     // build MoE FFN without bias tensors
+    // the routed experts of a MoE layer from the MoE experts callback: [n_embd, n_tokens]
+    ggml_tensor * build_moe_experts_hook(
+             ggml_tensor * cur,
+             ggml_tensor * selected_experts,
+             ggml_tensor * weights,
+                 int64_t   n_expert_used,
+                    bool   unsupported,
+                     int   il) const;
+
     ggml_tensor * build_moe_ffn(
              ggml_tensor * cur,
              ggml_tensor * gate_inp,

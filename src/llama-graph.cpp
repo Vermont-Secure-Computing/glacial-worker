@@ -2624,6 +2624,10 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
     // compute the expert input before the slot lookup, so that the scheduler prefetches it for the CPU part (the router can read a different tensor)
     ggml_build_forward_expand(gf, cur);
 
+    if (cparams.moe_experts_hook != nullptr) {
+        return build_moe_experts_hook(cur, selected_experts, weights, n_expert_used, weight_before_ffn || down_exps_b || post_exp_norm || up_exps_b || gate_exps_b || gate_up_exps_b, il);
+    }
+
     // the experts of host-resident layers may be read from the MoE cache (see llama_moe_cache::build_lookup)
     const llama_moe_cache_lookup cache = moe_cache == nullptr ? llama_moe_cache_lookup{} :
         moe_cache->build_lookup(*this, { il, up_exps, gate_exps, down_exps, gate_up_exps, weight_before_ffn, up_exps_b || gate_exps_b || gate_up_exps_b }, selected_experts);
@@ -2853,6 +2857,49 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
         moe_out = ggml_cont(ctx0, moe_out);
     }
 
+    cb(moe_out, "ffn_moe_out", il);
+
+    return moe_out;
+}
+
+static void llm_moe_experts_hook_op(ggml_tensor * dst, int ith, int nth, void * userdata) {
+    GGML_UNUSED(nth);
+    if (ith != 0) {
+        return;
+    }
+    const auto * layer = static_cast<const llama_moe_experts_hook::layer *>(userdata);
+    const ggml_tensor * x       = dst->src[0]; // [n_embd, n_tokens]
+    const ggml_tensor * ids     = dst->src[1]; // [n_expert_used, n_tokens]
+    const ggml_tensor * weights = dst->src[2]; // [n_expert_used, n_tokens]
+
+    const bool ok = layer->hook->cb(layer->il, x->ne[0], x->ne[1], (int32_t) ids->ne[0],
+            (const float *) x->data, (const int32_t *) ids->data, (const float *) weights->data,
+            (float *) dst->data, layer->hook->user_data);
+    if (!ok) {
+        GGML_ABORT("MoE experts callback failed at layer %d", layer->il);
+    }
+}
+
+ggml_tensor * llm_graph_context::build_moe_experts_hook(
+         ggml_tensor * cur,
+         ggml_tensor * selected_experts,
+         ggml_tensor * weights,
+             int64_t   n_expert_used,
+                bool   unsupported,
+                 int   il) const {
+    GGML_ASSERT(!unsupported && "MoE experts callback: this MoE layer type is not supported");
+    GGML_ASSERT(il >= 0 && il < LLAMA_MAX_LAYERS);
+
+    const int64_t n_embd   = cur->ne[0];
+    const int64_t n_tokens = cur->ne[1];
+
+    ggml_tensor * x   = ggml_cont(ctx0, ggml_reshape_2d(ctx0, cur, n_embd, n_tokens));
+    ggml_tensor * ids = ggml_cont(ctx0, selected_experts);
+    ggml_tensor * w   = ggml_reshape_2d(ctx0, ggml_cont(ctx0, weights), n_expert_used, n_tokens);
+
+    ggml_tensor * args[] = { x, ids, w };
+    void * ud = const_cast<llama_moe_experts_hook::layer *>(&cparams.moe_experts_hook->layers[il]);
+    ggml_tensor * moe_out = ggml_custom_4d(ctx0, GGML_TYPE_F32, n_embd, n_tokens, 1, 1, args, 3, llm_moe_experts_hook_op, 1, ud);
     cb(moe_out, "ffn_moe_out", il);
 
     return moe_out;

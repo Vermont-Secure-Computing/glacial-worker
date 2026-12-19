@@ -1145,6 +1145,25 @@ extern "C" {
     // Returns whether the context is currently using causal attention
     LLAMA_API bool llama_get_causal_attn(const struct llama_context * ctx);
 
+    // Computes the routed experts of MoE layer il outside the graph, e.g. on other machines (glacial)
+    // x: [n_tokens][n_embd] expert input, ids and weights: [n_tokens][n_expert_used] selected experts and router weights
+    // out: [n_tokens][n_embd] sum of the weighted expert outputs
+    // return false to abort the decode
+    typedef bool (*llama_moe_experts_callback)(
+            int32_t       il,
+            int64_t       n_embd,
+            int64_t       n_tokens,
+            int32_t       n_expert_used,
+            const float   * x,
+            const int32_t * ids,
+            const float   * weights,
+            float         * out,
+            void          * user_data);
+
+    // Set or clear (cb = NULL) the MoE experts callback. The router stays in the graph; the expert FFNs do not run in the graph
+    // Supported for MoE layers without expert biases or post-expert norms, with the router weights applied after the experts
+    LLAMA_API void llama_set_moe_experts_callback(struct llama_context * ctx, llama_moe_experts_callback cb, void * user_data);
+
     // Set abort callback
     LLAMA_API void llama_set_abort_callback(struct llama_context * ctx, ggml_abort_callback abort_callback, void * abort_callback_data);
 

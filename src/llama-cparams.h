@@ -7,6 +7,8 @@
 
 #define LLAMA_MAX_SEQ 256
 
+struct llama_moe_experts_hook;
+
 struct llama_cparams {
     uint32_t n_ctx;           // context size used during inference
     uint32_t n_ctx_seq;       // context for a single sequence
@@ -57,6 +59,9 @@ struct llama_cparams {
     bool pipeline_parallel;
     bool training;           // set by llama_opt_init()
     bool moe_random_routing; // benchmark only: random expert ids in the MoE GEMMs
+
+    // MoE layers call this instead of computing their experts (see llama_set_moe_experts_callback), nullptr if unset
+    const struct llama_moe_experts_hook * moe_experts_hook = nullptr;
 
     size_t moe_cache_size;
     float  moe_cache_cpu_share;
